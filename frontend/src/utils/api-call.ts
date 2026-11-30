@@ -1,4 +1,4 @@
-import { InputValueType } from "@protzilla/core";
+import { BackendInputValueType, InputValueType } from "@protzilla/core";
 import type { AxiosInstance } from "axios";
 
 import { API_ROOT } from "../constants";
@@ -31,7 +31,12 @@ export const callApiWithParameters = async (
   url: string,
   parameters: Record<
     string,
-    string | boolean | string[] | number | File | Record<string, string | InputValueType>
+    | string
+    | boolean
+    | string[]
+    | number
+    | File
+    | Record<string, string | InputValueType | BackendInputValueType>
   >,
   responseType: "json" | "blob" = "json",
 ) => {

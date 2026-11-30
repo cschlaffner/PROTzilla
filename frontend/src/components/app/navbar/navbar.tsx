@@ -140,6 +140,12 @@ const ChatInput = styled.textarea`
   font: inherit;
 `;
 
+const ChatActions = styled.div`
+  display: flex;
+  justify-content: flex-end;
+  margin-top: ${spacing("small")};
+`;
+
 const TraceDetails = styled.details`
   margin: ${spacing("small")} 0;
   padding: ${spacing("small")};
@@ -555,13 +561,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               }
             }}
           />
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: spacing("small") }}>
+          <ChatActions>
             <Button
               text={isSendingChatMessage ? "Sending..." : "Send"}
               onPress={() => void handleSendChatMessage()}
               isDisabled={isSendingChatMessage || !!aiSettingsWarning || !chatInput.trim()}
             />
-          </div>
+          </ChatActions>
         </ChatBody>
       </ChatModal>
       <Modal

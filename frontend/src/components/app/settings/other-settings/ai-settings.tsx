@@ -104,7 +104,7 @@ export const AISettings = () => {
         options={providers}
         value={provider}
         onChange={(value) => {
-          setProvider(value);
+          setProvider(value ?? "");
         }}
       />
       <DropdownInputField
@@ -112,7 +112,7 @@ export const AISettings = () => {
         options={models}
         value={model}
         onChange={(value) => {
-          setModel(value);
+          setModel(value ?? "");
         }}
       />
       <TextInputField

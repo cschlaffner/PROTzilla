@@ -236,11 +236,16 @@ const InputField: React.FC<BackendInputFieldProps> = memo(function InputField({
   onChange,
   options,
   isVisible,
-  ...props
+  value,
+  ...rest
 }) {
-  const handleInputChange = (value: BackendInputValueType) => {
-    onChange(name, value);
+  const handleInputChange = (newValue: BackendInputValueType) => {
+    onChange(name, newValue);
   };
+
+  // The backend pairs each field `type` with a matching value type (see `BackendInputField`).
+  // `value` is the union over all field types here, so narrow it for the spread below.
+  const props = { ...rest, value: value as never };
 
   if (isVisible === false) {
     return null;
@@ -275,7 +280,7 @@ const InputField: React.FC<BackendInputFieldProps> = memo(function InputField({
       return (
         <NamedHandlesInputField
           label={props.label}
-          value={props.value as NamedHandle[]}
+          value={value as NamedHandle[]}
           options={options ?? []}
           onChange={handleInputChange}
         />

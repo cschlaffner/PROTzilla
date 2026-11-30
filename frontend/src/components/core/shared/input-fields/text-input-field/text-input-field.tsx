@@ -1,6 +1,6 @@
 import { python } from "@codemirror/lang-python";
 import { EditorView } from "@codemirror/view";
-import { color, fontSize, size, spacing } from "@protzilla/theme";
+import { color, fontSize, size, spacing, useTheme } from "@protzilla/theme";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { styled } from "styled-components";
@@ -58,6 +58,7 @@ export const TextInputField: React.FC<TextInputFieldProps> = ({
   isCodeEditor = false,
   ...props
 }) => {
+  const theme = useTheme();
   const [value, setValue] = useState(initialValue);
 
   const wasThereInputAfterHandleBlurRef = useRef(false);
@@ -112,14 +113,14 @@ export const TextInputField: React.FC<TextInputFieldProps> = ({
           minHeight: `${String(Math.max(rows, 6) * 24)}px`,
         },
         ".cm-content": {
-          padding: spacing("small"),
+          padding: theme.spacing.small,
         },
         ".cm-focused": {
           outline: "none",
         },
       }),
     ],
-    [handleBlur, rows],
+    [handleBlur, rows, theme.spacing.small],
   );
 
   const combinedSubscript =
