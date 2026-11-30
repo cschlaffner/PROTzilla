@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import traceback
+from contextlib import contextmanager
 
 import os
 import shutil
@@ -151,18 +152,14 @@ class Run:
 
     def auto_save(func):
         """
-        Decorator to automatically save the run in the background after the function is called.
+        Decorator that runs the method inside `Run.modify()`: the method executes while
+        holding the run's save lock and the run is written to disk synchronously
+        before the method returns. See `modify()` for the details.
         """
 
         def wrapper(self, *args, **kwargs):
-            result = func(self, *args, **kwargs)
-            thread = threading.Thread(target=self._run_write)
-            thread.daemon = True
-            thread.start()
-            self.steps.df_mode = self.df_mode
-            self.steps.disk_operator = self.disk_operator
-            self.metadata_write(self._metadata)
-            return result
+            with self.modify():
+                return func(self, *args, **kwargs)
 
         return wrapper
 
@@ -173,8 +170,65 @@ class Run:
             instance = super().__new__(cls)
             cls._instances[run_name] = instance
             instance._initialized = False  # flag to control __init__
+            # The save state is set up here and not in __init__, because __init__ already
+            # calls @auto_save methods (e.g. _workflow_read) that need it.
+            # The lock is per Run instance, i.e. effectively per run, since Run is a
+            # singleton per run name. It is reentrant, because @auto_save methods call
+            # other @auto_save methods (e.g. step_add -> update_metadata) while it is held.
+            instance._save_lock = threading.RLock()
+            # Nesting depth of modify() blocks, see modify() for why this is needed.
+            instance._save_depth = 0
 
         return cls._instances[run_name]
+
+    @contextmanager
+    def modify(self):
+        """
+        Context manager for changing the run: holds the run's save lock while the block
+        runs and writes the run (run.yaml, dataframes, metadata) to disk when the
+        outermost block exits.
+
+        Every change to a run must go through this (directly or via @auto_save), so that:
+        - Only one thread changes or writes a run at a time. Otherwise, two concurrent
+          writes can leave run.yaml truncated or mixed, and their clean_dataframes_dir
+          calls can delete each other's dataframes. Holding the lock during the change
+          (not only during the write) also keeps a write from serialising a run that
+          another request is halfway through changing.
+        - The run is on disk when the change returns, so a caller that reads run.yaml
+          right afterwards (e.g. the MCP server) sees the new state. That's why the save
+          is synchronous and not in a background thread.
+
+        Why _save_depth: modify() blocks nest. A view can wrap several @auto_save calls
+        in one block, and @auto_save methods call each other (e.g. step_add calls
+        update_metadata). Without the depth counter every nested level would write the
+        whole run again, and an inner level would write while the outer change is still
+        half-done. With it, only the outermost block writes, once, after the whole
+        change. The lock is held around every access to _save_depth, so the counter is
+        never shared between threads.
+
+        If the block raises, nothing is written (same as the old background-thread
+        version of @auto_save).
+        """
+        with self._save_lock:
+            self._save_depth += 1
+            try:
+                yield
+            finally:
+                self._save_depth -= 1
+            # Only reached if the block didn't raise.
+            if self._save_depth == 0:
+                self.steps.df_mode = self.df_mode
+                self.steps.disk_operator = self.disk_operator
+                self._run_write()
+                self.metadata_write(self._metadata)
+
+    def save(self) -> None:
+        """
+        Writes the run to disk now. Prefer wrapping the change in `modify()`, so that
+        the change itself is covered by the lock as well.
+        """
+        with self.modify():
+            pass
 
     def __init__(
         self, run_name: str, workflow_name: str | None = None, df_mode: str = "disk"
@@ -215,7 +269,11 @@ class Run:
 
     @error_handling
     def _run_write(self) -> None:
-        self.disk_operator.write_run(self.steps)
+        # Takes the lock itself as well, so callers that write directly (e.g. the
+        # Runner) can't run at the same time as a modify() write either. The lock is
+        # reentrant, so taking it again from inside modify() is fine.
+        with self._save_lock:
+            self.disk_operator.write_run(self.steps)
 
     def delete_run(self) -> None:
         delete_run_folder(self.run_name)
@@ -243,7 +301,10 @@ class Run:
 
     @error_handling
     def metadata_write(self, metadata: dict) -> None:
-        return self.disk_operator.write_metadata(metadata)
+        # Locked for the same reason as _run_write: write_metadata reads, merges and
+        # rewrites the file, so two concurrent calls could lose each other's update.
+        with self._save_lock:
+            return self.disk_operator.write_metadata(metadata)
 
     @error_handling
     @auto_save
@@ -341,6 +402,7 @@ class Run:
     def current_form(self, new_form_values={}) -> Form:
         self.steps.current_step.form.update_values(new_form_values)
         self.steps.current_step.modify_form(self)
+        self.steps.remove_invalid_edges_for_step(self.steps.current_selected_step_id)
         return self.steps.current_step.form
 
     @property

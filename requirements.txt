@@ -11,10 +11,15 @@ gseapy==1.2.1
 isort==7.0.0
 joblib==1.2.0
 kaleido~=0.1
+langchain==1.5.2
+langchain-litellm==0.4.0
+langchain-mcp-adapters==0.3.2
+litellm==1.83.0
+matplotlib==3.10.7
+mcp[cli]==1.30.0
 networkx==3.5
 numba==0.62.1
 numpy==2.3.5
-matplotlib==3.10.7
 openpyxl==3.1.5
 pandas==2.3.3
 pillow==12.0.0

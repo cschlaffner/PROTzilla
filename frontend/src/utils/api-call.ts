@@ -1,4 +1,5 @@
-import { InputValueType } from "@protzilla/core";
+import { BackendInputValueType, InputValueType } from "@protzilla/core";
+import type { AxiosInstance } from "axios";
 
 import { API_ROOT } from "../constants";
 
@@ -12,11 +13,30 @@ export async function ensureCSRFToken() {
   return data.csrfToken;
 }
 
+const CSRF_SAFE_METHODS = new Set(["get", "head", "options", "trace"]);
+
+/** Adds Django's CSRF token header to every state-changing request of an axios instance. */
+export function attachCSRFToken(instance: AxiosInstance): AxiosInstance {
+  instance.defaults.withCredentials = true;
+  instance.interceptors.request.use(async (config) => {
+    if (!CSRF_SAFE_METHODS.has((config.method ?? "get").toLowerCase())) {
+      config.headers.set("X-CSRFToken", await ensureCSRFToken());
+    }
+    return config;
+  });
+  return instance;
+}
+
 export const callApiWithParameters = async (
   url: string,
   parameters: Record<
     string,
-    string | boolean | string[] | number | File | Record<string, string | InputValueType>
+    | string
+    | boolean
+    | string[]
+    | number
+    | File
+    | Record<string, string | InputValueType | BackendInputValueType>
   >,
   responseType: "json" | "blob" = "json",
 ) => {

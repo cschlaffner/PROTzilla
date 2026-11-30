@@ -1,10 +1,10 @@
 custom_font: ''
 file_format: svg
 font: Arial
-height: 70
+height: 150
 text_size: 9
 title_size: 11
-width: 90
+width: 300
 margin_top: 40
 margin_bottom: 20
 margin_left: 20

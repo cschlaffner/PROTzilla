@@ -4,6 +4,7 @@ import base64
 import datetime
 import os
 import shutil
+import tempfile
 import traceback
 from dataclasses import dataclass
 from pathlib import Path, PosixPath, WindowsPath
@@ -100,8 +101,33 @@ class YamlOperator:
                         f"Parent directory {file_path.parent} did not exist and was created"
                     )
                     file_path.parent.mkdir(parents=True)
-            with open(file_path, "w") as file:
-                yaml.dump(data, file)
+            # Write to a temporary file in the same directory and then swap it in with
+            # os.replace, which is atomic. Opening file_path with "w" directly would
+            # empty it first, so a reader in another thread or process (e.g. the MCP
+            # server reading run.yaml) could see an empty or half-written file. The
+            # temp file gets a unique name, so concurrent writers never share one.
+            fd, tmp_name = tempfile.mkstemp(
+                dir=file_path.parent, prefix=f".{file_path.name}.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w") as file:
+                    # mkstemp creates the file with mode 0600. Keep the mode of the
+                    # file being replaced (or the usual 0644 for a new file), so that
+                    # run files don't become unreadable for e.g. another container user.
+                    mode = (
+                        file_path.stat().st_mode & 0o777
+                        if file_path.exists()
+                        else 0o644
+                    )
+                    os.chmod(tmp_name, mode)
+                    yaml.dump(data, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(tmp_name, file_path)
+            except BaseException:
+                # Don't leave a stray temp file behind if writing failed.
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
 
 
 class DataFrameOperator:
