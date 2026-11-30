@@ -94,6 +94,11 @@ urlpatterns = [
         "api/save_ai_settings", views_settings.save_ai_settings, name="save_ai_settings"
     ),
     path(
+        "api/ai_settings_status",
+        views_settings.ai_settings_status,
+        name="ai_settings_status",
+    ),
+    path(
         "api/send_chat_message",
         views_settings.send_chat_message,
         name="send_chat_message",

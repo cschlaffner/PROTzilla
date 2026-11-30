@@ -11,7 +11,7 @@ import {
 } from "@protzilla/core";
 import { useOutsidePress, useToggleableState } from "@protzilla/hooks";
 import { color, fontSize, fontWeight, spacing } from "@protzilla/theme";
-import { callApiWithParameters } from "@protzilla/utils";
+import { callApi, callApiWithParameters } from "@protzilla/utils";
 import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { styled } from "styled-components";
@@ -115,6 +115,20 @@ const ChatMessage = styled.div<{ $role: "user" | "assistant" }>`
   align-self: ${(props) => (props.$role === "user" ? "flex-end" : "flex-start")};
 `;
 
+const ChatSettingsWarning = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: ${spacing("small")};
+  margin-bottom: ${spacing("small")};
+  padding: ${spacing("small")};
+  border: 1px solid ${color("yellow")};
+  border-left: 4px solid ${color("yellow")};
+  border-radius: 8px;
+  background: ${color("yellowDisabled")};
+  color: ${color("text")};
+`;
+
 const ChatInput = styled.textarea`
   width: 100%;
   min-height: 120px;
@@ -201,6 +215,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [chatInput, setChatInput] = useState("");
   const [chatMessages, setChatMessages] = useState<ChatEntry[]>([]);
   const [isSendingChatMessage, setIsSendingChatMessage] = useState(false);
+  // null = not checked yet / check failed, so we don't block the chat on a network hiccup
+  const [aiSettingsWarning, setAiSettingsWarning] = useState<string | null>(null);
+
+  const openChat = async () => {
+    setIsChatOpen(true);
+    // Re-check on every open: the user may have just saved settings in the settings modal.
+    const status = (await callApi("ai_settings_status")) as
+      | { configured: boolean; message: string }
+      | undefined;
+    setAiSettingsWarning(status && !status.configured ? status.message : null);
+  };
   // <-- Modal for run properties and edit -->
   const [isRunSettingsOpen, openRunSettings, closeRunSettings] = useToggleableState();
   const refRunSettings = useRef<HTMLDivElement>(null);
@@ -431,7 +456,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <Button
             icon={"chat"}
             onPress={() => {
-              setIsChatOpen(true);
+              void openChat();
             }}
           />
           <Button icon={"help"} onPress={onOpenHelp} />
@@ -473,6 +498,20 @@ export const Navbar: React.FC<NavbarProps> = ({
         }}
       >
         <ChatBody>
+          {aiSettingsWarning && (
+            <ChatSettingsWarning role="alert">
+              <span>
+                <strong>AI chat not configured.</strong> {aiSettingsWarning}
+              </span>
+              <Button
+                text="Open settings"
+                onPress={() => {
+                  setIsChatOpen(false);
+                  openSettings();
+                }}
+              />
+            </ChatSettingsWarning>
+          )}
           <ChatMessages>
             {chatMessages.map((message, index) =>
               message.type === "trace" ? (
@@ -510,7 +549,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                if (!isSendingChatMessage && chatInput.trim()) {
+                if (!isSendingChatMessage && !aiSettingsWarning && chatInput.trim()) {
                   void handleSendChatMessage();
                 }
               }
@@ -520,7 +559,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Button
               text={isSendingChatMessage ? "Sending..." : "Send"}
               onPress={() => void handleSendChatMessage()}
-              isDisabled={isSendingChatMessage || !chatInput.trim()}
+              isDisabled={isSendingChatMessage || !!aiSettingsWarning || !chatInput.trim()}
             />
           </div>
         </ChatBody>

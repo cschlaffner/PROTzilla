@@ -233,6 +233,46 @@ def save_ai_settings(request):
     )
 
 
+REQUIRED_AI_SETTINGS_KEYS = ("provider", "model", "api_key")
+
+
+def ai_settings_status(request):
+    """Report whether the user has configured the AI settings needed for the chat."""
+    if request.method != "GET":
+        return JsonResponse(
+            {"success": False, "message": "Only GET requests are allowed."}, status=405
+        )
+
+    path = SETTINGS_PATH / f"{CUSTOM_AI_SETTINGS_FILE_STEM}.yaml"
+    if not path.exists():
+        return JsonResponse(
+            {
+                "configured": False,
+                "message": "No AI settings found. Please configure a provider, "
+                "model and API key in the settings.",
+            }
+        )
+
+    try:
+        ai_settings = YamlOperator().read(path)
+    except Exception:
+        ai_settings = None
+    if not isinstance(ai_settings, dict):
+        ai_settings = {}
+
+    missing = [key for key in REQUIRED_AI_SETTINGS_KEYS if not ai_settings.get(key)]
+    if missing:
+        return JsonResponse(
+            {
+                "configured": False,
+                "message": "The AI settings are incomplete (missing: "
+                f"{', '.join(missing)}). Please complete them in the settings.",
+            }
+        )
+
+    return JsonResponse({"configured": True, "message": ""})
+
+
 def send_chat_message(request):
     if request.method != "POST":
         return JsonResponse(
