@@ -228,8 +228,8 @@ def add_run(request):
                 workflow_name,
                 df_mode_name,
             )
-            run._run_write()
-            run.metadata_write(run._metadata)
+            # No explicit write needed: a new run is saved by Run.__init__
+            # (_workflow_read is @auto_save).
             _notify_run_update(converted_run_name)
             message = (
                 f"Created run {converted_run_name}. \n{additional_message}"
@@ -435,9 +435,7 @@ def add_step(request):
         step_name = data.get("step_name", "").strip()
         if step_name:
             step.form["step_name"].value = step_name
-        run.step_add(step)
-        run._run_write()
-        run.metadata_write(run._metadata)
+        run.step_add(step)  # @auto_save: already written to disk
         _notify_run_update(run_name)
 
         return JsonResponse(
@@ -542,9 +540,7 @@ def delete_step(request):
     run = Run(run_name)
 
     try:
-        run.step_remove(step_id)
-        run._run_write()
-        run.metadata_write(run._metadata)
+        run.step_remove(step_id)  # @auto_save: already written to disk
         _notify_run_update(run_name)
     except ValueError as e:
         return JsonResponse(
@@ -600,9 +596,10 @@ def connect_steps(request) -> JsonResponse:
         connection: Connection = data.get("connection")
         run = Run(run_name)
         try:
-            run.steps.connect_steps(connection, run)
-            run._run_write()
-            run.metadata_write(run._metadata)
+            # connect_steps changes run.steps directly (it's not an @auto_save method),
+            # so do it inside modify() to hold the run's lock and save afterwards.
+            with run.modify():
+                run.steps.connect_steps(connection, run)
             _notify_run_update(run_name)
             return JsonResponse(
                 {
@@ -641,9 +638,9 @@ def disconnect_steps(request) -> JsonResponse:
         connection = data.get("connection")
         run = Run(run_name)
         try:
-            run.steps.disconnect_steps(connection)
-            run._run_write()
-            run.metadata_write(run._metadata)
+            # Changes run.steps directly, see connect_steps.
+            with run.modify():
+                run.steps.disconnect_steps(connection)
             _notify_run_update(run_name)
             return JsonResponse(
                 {
@@ -856,10 +853,11 @@ def set_step_parameters(request):
         ):
             raise ValueError(f"Step '{data.get('step_id')}' is not a CustomPythonStep.")
         parameters = data.get("parameters", {})
-        run.step_set_outdated()
-        run.current_form(parameters)
-        run._run_write()
-        run.metadata_write(run._metadata)
+        # One modify() block so marking steps outdated and setting the form are
+        # locked and written together, not as two separate saves.
+        with run.modify():
+            run.step_set_outdated()
+            run.current_form(parameters)
         _notify_run_update(data.get("run_name"))
         return JsonResponse(
             {
@@ -890,9 +888,9 @@ def rename_step(request):
             raise ValueError("Step name must not be empty.")
         run = Run(data.get("run_name"))
         _select_step(run, data.get("step_id"))
-        run.current_step.form["step_name"].value = step_name
-        run._run_write()
-        run.metadata_write(run._metadata)
+        # Changes the step directly (no @auto_save method), so lock and save via modify().
+        with run.modify():
+            run.current_step.form["step_name"].value = step_name
         _notify_run_update(data.get("run_name"))
         return JsonResponse(
             {
@@ -934,10 +932,10 @@ def set_step_input_file(request):
             raise ValueError(
                 f"Input field '{input_name}' on step '{data.get('step_id')}' is not a file field."
             )
-        run.step_set_outdated()
-        run.current_form({input_name: str(path)})
-        run._run_write()
-        run.metadata_write(run._metadata)
+        # Same as in set_step_parameters: one locked change, one save.
+        with run.modify():
+            run.step_set_outdated()
+            run.current_form({input_name: str(path)})
         _notify_run_update(data.get("run_name"))
         return JsonResponse(
             {
@@ -1222,10 +1220,12 @@ def calculate_step(request):
                 }
             )
 
-        run.current_form(user_input)
-        run.step_calculate()
-        run._run_write()
-        run.metadata_write(run._metadata)
+        # Both are @auto_save. Wrapping them in one modify() block means the run is
+        # locked and written once, after the calculation, so the response (and the MCP
+        # server's read of run.yaml after it) sees the calculated state.
+        with run.modify():
+            run.current_form(user_input)
+            run.step_calculate()
         _notify_run_update(run_name)
 
         calculation_data = {}
@@ -1271,20 +1271,22 @@ def calculate_run(request):
         failed_step_id = None
 
         for step_id in run.steps.all_step_ids_toposorted:
-            run.step_goto(step_id)
-            step = run.current_step
-            values = {
-                field.name: deepcopy(field.value)
-                for field in step.form.input_fields
-                if hasattr(field, "name")
-                and hasattr(field, "value")
-                and field.value not in (None, "", [])
-            }
-            step.modify_form(run)
-            step.form.update_values(values)
-            step.calculate(run.steps)
-            run._run_write()
-            run.metadata_write(run._metadata)
+            # step.calculate etc. change the step directly (not via @auto_save), so the
+            # whole per-step change runs inside modify(): it holds the run's lock and
+            # writes the run once after each step, as before.
+            with run.modify():
+                run.step_goto(step_id)
+                step = run.current_step
+                values = {
+                    field.name: deepcopy(field.value)
+                    for field in step.form.input_fields
+                    if hasattr(field, "name")
+                    and hasattr(field, "value")
+                    and field.value not in (None, "", [])
+                }
+                step.modify_form(run)
+                step.form.update_values(values)
+                step.calculate(run.steps)
             _notify_run_update(data.get("run_name"))
 
             steps.append(

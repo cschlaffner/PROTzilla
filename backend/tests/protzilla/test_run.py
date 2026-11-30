@@ -1,4 +1,7 @@
 import logging
+import threading
+import time
+
 import pytest
 
 from backend.protzilla.constants.data_types import DataKey
@@ -8,6 +11,7 @@ from backend.protzilla.methods.data_preprocessing import (
 )
 from backend.protzilla.methods.importing import MaxQuantImport, MetadataImport
 
+from backend.protzilla.disk_operator import YamlOperator
 from backend.protzilla.run import Run
 from pathlib import Path
 from backend.protzilla.stepfactory import StepFactory
@@ -402,3 +406,123 @@ class TestRun:
                     "targetHandle": DataKey.PROTEIN_DF,
                 }
             )
+
+
+class TestRunSaving:
+    """Tests for the synchronous, locked saving in Run.modify() / @auto_save."""
+
+    @staticmethod
+    def _count_writes(run: Run, monkeypatch) -> list:
+        """Replaces write_run with a wrapper that records each call and still writes."""
+        calls = []
+        original = run.disk_operator.write_run
+
+        def counting_write_run(steps):
+            calls.append(steps)
+            original(steps)
+
+        monkeypatch.setattr(run.disk_operator, "write_run", counting_write_run)
+        return calls
+
+    def test_auto_save_writes_synchronously(self, run_empty: Run):
+        run_empty.step_add(StepFactory.create_step("MaxQuantImport", run_empty.steps))
+
+        # The run must be on disk when step_add returns, without waiting for a thread.
+        on_disk = YamlOperator.read(run_empty.disk_operator.run_file)
+        step_ids = [step["instance_identifier"] for step in on_disk["steps"]]
+        assert step_ids == ["s00001_MaxQuantImport"]
+
+    def test_nested_auto_save_writes_once(self, run_empty: Run, monkeypatch):
+        calls = self._count_writes(run_empty, monkeypatch)
+
+        # step_add calls update_metadata, which is @auto_save as well.
+        run_empty.step_add(StepFactory.create_step("MaxQuantImport", run_empty.steps))
+        assert len(calls) == 1
+
+        with run_empty.modify():
+            run_empty.step_add(
+                StepFactory.create_step("ImputationByKNN", run_empty.steps)
+            )
+            run_empty.step_add(
+                StepFactory.create_step("ImputationByKNN", run_empty.steps)
+            )
+            # Nothing is written while the outer block is still running.
+            assert len(calls) == 1
+        assert len(calls) == 2
+        assert run_empty._save_depth == 0
+
+    def test_modify_does_not_write_on_exception(self, run_empty: Run, monkeypatch):
+        calls = self._count_writes(run_empty, monkeypatch)
+
+        with pytest.raises(RuntimeError):
+            with run_empty.modify():
+                raise RuntimeError("boom")
+
+        assert calls == []
+        # The depth counter is reset, so the next change is saved again.
+        assert run_empty._save_depth == 0
+        run_empty.save()
+        assert len(calls) == 1
+
+    def test_concurrent_changes_never_write_at_the_same_time(
+        self, run_empty: Run, monkeypatch
+    ):
+        original = run_empty.disk_operator.write_run
+        state = {"active": 0, "overlaps": 0}
+        state_lock = threading.Lock()
+
+        def overlap_detecting_write_run(steps):
+            with state_lock:
+                state["active"] += 1
+                if state["active"] > 1:
+                    state["overlaps"] += 1
+            try:
+                time.sleep(0.005)  # widen the window in which writes could overlap
+                original(steps)
+            finally:
+                with state_lock:
+                    state["active"] -= 1
+
+        monkeypatch.setattr(
+            run_empty.disk_operator, "write_run", overlap_detecting_write_run
+        )
+
+        n_threads = 8
+        barrier = threading.Barrier(n_threads)
+        errors = []
+
+        def add_step():
+            try:
+                barrier.wait()
+                run_empty.step_add(
+                    StepFactory.create_step("ImputationByKNN", run_empty.steps)
+                )
+            except Exception as e:  # pragma: no cover - only on failure
+                errors.append(e)
+
+        threads = [threading.Thread(target=add_step) for _ in range(n_threads)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert state["overlaps"] == 0
+        # run.yaml is intact and contains every step.
+        on_disk = YamlOperator.read(run_empty.disk_operator.run_file)
+        assert len(on_disk["steps"]) == n_threads
+
+
+class TestYamlOperatorWrite:
+    def test_write_is_atomic_and_keeps_mode(self, tmp_path: Path):
+        file_path = tmp_path / "run.yaml"
+        YamlOperator.write(file_path, {"a": 1})
+        assert (file_path.stat().st_mode & 0o777) == 0o644
+
+        file_path.chmod(0o640)
+        YamlOperator.write(file_path, {"a": 2})
+
+        assert YamlOperator.read(file_path) == {"a": 2}
+        assert (file_path.stat().st_mode & 0o777) == 0o640
+        # No temp files are left behind.
+        assert [p.name for p in tmp_path.iterdir()] == ["run.yaml"]
