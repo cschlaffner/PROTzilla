@@ -9,7 +9,6 @@ from _pytest.monkeypatch import MonkeyPatch
 from backend.main.views_helper import load_settings_from_file
 from backend.protzilla.constants.intensity_types import IntensityType
 from backend.protzilla.constants.option_types import Separators
-from backend.protzilla.constants.paths import SETTINGS_PATH
 from backend.protzilla.data_analysis.ptm_visualization import ptm_vis_utils
 from backend.protzilla.data_analysis.ptm_visualization.ptm_bar_plot import (
     create_bar_ptm_visualization,
@@ -61,7 +60,11 @@ def alter_general_config(monkeypatch: MonkeyPatch, new_param_dict: dict):
 
 @contextmanager
 def mock_settings_file(new_settings_file_path: Path, tmp_dir: Path):
-    shutil.copytree(SETTINGS_PATH, tmp_dir, dirs_exist_ok=True)
+    # Builds on the settings dir that is currently active, i.e. the isolated one set up in conftest.py, so that the
+    # user's local custom settings never leak into the tests
+    shutil.copytree(
+        load_settings_from_file.__defaults__[1], tmp_dir, dirs_exist_ok=True
+    )
     shutil.copy(new_settings_file_path, tmp_dir)
     with (
         # Mocking is a bit more difficult because the values of default arguments are not overwritten once a function

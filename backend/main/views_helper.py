@@ -61,7 +61,6 @@ def convert_str_if_possible(s):
 
 
 # TODO: Rename this
-# Why? ~R
 def get_step(step: Step) -> dict:
     step_name = (
         step.form["step_name"].value if "step_name" in step.form else step.display_name

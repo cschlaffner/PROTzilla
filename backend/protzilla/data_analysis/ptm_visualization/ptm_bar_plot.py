@@ -12,6 +12,7 @@ from backend.protzilla.data_analysis.ptm_visualization.ptm_vis_utils import (
     get_group_dict_from_df,
     get_modification_groups_from_settings,
     get_plotted_sites_from_positions,
+    explain_plot_size_errors,
     mark_as_fixed_layout,
     preprocess_files,
     preserve_modification_file,
@@ -110,7 +111,8 @@ def create_bar_ptm_visualization(
     with preserve_modification_file(
         plot_config_module.BAR_INPUT_FILE
     ) as modification_file:
-        fig, messages = bar_plotter.create_bar_plot()
+        with explain_plot_size_errors():
+            fig, messages = bar_plotter.create_bar_plot()
 
         outputs = dict(plots=[mark_as_fixed_layout(fig)], messages=messages)
         if output_modification_df is not None:

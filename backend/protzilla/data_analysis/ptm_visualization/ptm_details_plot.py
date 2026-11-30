@@ -18,6 +18,7 @@ from backend.protzilla.data_analysis.ptm_visualization.ptm_vis_utils import (
     add_group_counts_to_modifications,
     get_group_dict_from_df,
     get_plotted_sites_from_columns,
+    explain_plot_size_errors,
     mark_as_fixed_layout,
     preprocess_files,
     preserve_modification_file,
@@ -174,7 +175,8 @@ def create_details_ptm_visualization(
         if input_type == "PTM"
     )
     with preserve_modification_file(ptm_input_file) as modification_file:
-        fig, messages = plotter.create_details_plot()
+        with explain_plot_size_errors():
+            fig, messages = plotter.create_details_plot()
 
         outputs = dict(plots=[mark_as_fixed_layout(fig)], messages=messages)
         if output_modification_df is not None:

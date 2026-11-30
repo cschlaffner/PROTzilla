@@ -98,6 +98,24 @@ def override_plot_settings(plot_settings: dict) -> Iterator[None]:
         _plot_settings_override.reset(token)
 
 
+@contextmanager
+def explain_plot_size_errors() -> Iterator[None]:
+    """Turn protein_sequencing's "does not fit" failures into an error that tells the user how to fix it.
+
+    The bar and details plots fail when the canvas is too small for the number of bars or PTMs, which depends on the
+    width, height and text size in the plot settings.
+    """
+    try:
+        yield
+    except (AssertionError, ValueError) as e:
+        if not str(e).startswith("Too many"):
+            raise
+        raise ValueError(
+            f"The plot is too small to fit all PTMs ({e}). Increase the width and/or height, or decrease the text "
+            f"size in the plot settings."
+        ) from e
+
+
 def get_modifications_dict(full_modifications_dict) -> dict:
     return {k: (v["name"], v["color"]) for k, v in full_modifications_dict.items()}
 
