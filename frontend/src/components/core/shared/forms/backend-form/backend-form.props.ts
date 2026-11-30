@@ -116,4 +116,5 @@ export interface BackendInputFieldProps {
   value?: BackendInputValueType;
   key: string;
   isVisible?: boolean;
+  stepId: string;
 }
