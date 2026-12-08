@@ -26,7 +26,7 @@ pillow==12.0.0
 plotly==6.4.0
 pre-commit==4.4.0
 pridepy==0.0.12
-git+https://git@github.com/hendraet/ptm-visualization.git@main#egg=protein_sequencing
+git+https://git@github.com/hendraet/ptm-visualization.git@66187b1c7646a3c3be54fd481467efcf146a092e#egg=protein_sequencing
 psutil==7.1.3
 pydeseq2==0.5.3
 pytest==9.0.1
