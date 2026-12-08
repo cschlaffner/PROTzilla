@@ -1,14 +1,19 @@
+import re
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 from unittest import mock
 
-from _pytest.monkeypatch import MonkeyPatch
+from protein_sequencing.regions import read_regions_csv
 
 from backend.main.views_helper import load_settings_from_file
 from backend.protzilla.constants.intensity_types import IntensityType
 from backend.protzilla.constants.option_types import Separators
+from backend.protzilla.constants.paths import (
+    DEFAULT_PTM_SETTINGS_FILE_STEM,
+    SETTINGS_PATH,
+)
 from backend.protzilla.data_analysis.ptm_visualization import ptm_vis_utils
 from backend.protzilla.data_analysis.ptm_visualization.ptm_bar_plot import (
     create_bar_ptm_visualization,
@@ -16,12 +21,7 @@ from backend.protzilla.data_analysis.ptm_visualization.ptm_bar_plot import (
 from backend.protzilla.data_analysis.ptm_visualization.ptm_details_plot import (
     create_details_ptm_visualization,
 )
-from backend.protzilla.data_analysis.ptm_visualization.ptm_overview_plot import (
-    create_overview_ptm_visualization,
-)
-from backend.protzilla.data_analysis.ptm_visualization.ptm_vis_utils import (
-    get_general_config_module,
-)
+from backend.protzilla.disk_operator import YamlOperator
 from backend.protzilla.importing import peptide_import
 from backend.protzilla.importing.metadata_import import metadata_import_method
 
@@ -34,32 +34,20 @@ def get_evidence_df(path: Path):
         intensity_name=IntensityType.INTENSITY.value,
         map_to_uniprot=False,
     )
-    evidence_df = outputs["psm_df"]
-    return evidence_df
+    return outputs["psm_df"]
 
 
 def get_metadata_df(path: Path):
-    metadata_df = metadata_import_method(
+    return metadata_import_method(
         file_path=path,
         feature_orientation="columns",
         separator=Separators.comma.value,
     )["metadata_df"]
-    return metadata_df
-
-
-def alter_general_config(monkeypatch: MonkeyPatch, new_param_dict: dict):
-    def mock_update_settings(regions_file_path: Path, out_dir: Path):
-        config_module = get_general_config_module(regions_file_path, out_dir)
-        config_module.__dict__.update(new_param_dict)
-        return config_module
-
-    monkeypatch.setattr(
-        ptm_vis_utils, "get_general_config_module", mock_update_settings
-    )
 
 
 @contextmanager
 def mock_settings_file(new_settings_file_path: Path, tmp_dir: Path):
+    """Use the given PTM settings file instead of the custom one."""
     # Builds on the settings dir that is currently active, i.e. the isolated one set up in conftest.py, so that the
     # user's local custom settings never leak into the tests
     shutil.copytree(
@@ -67,15 +55,12 @@ def mock_settings_file(new_settings_file_path: Path, tmp_dir: Path):
     )
     shutil.copy(new_settings_file_path, tmp_dir)
     with (
-        # Mocking is a bit more difficult because the values of default arguments are not overwritten once a function
-        # is imported, so it would not be enough just to overwrite SETTINGS_PATH
+        # The values of default arguments are bound when a function is defined, so it would not be enough to
+        # overwrite SETTINGS_PATH
         mock.patch.object(
             load_settings_from_file,
             "__defaults__",
-            (
-                load_settings_from_file.__defaults__[0],
-                tmp_dir.resolve(),
-            ),
+            (load_settings_from_file.__defaults__[0], tmp_dir.resolve()),
         ),
         mock.patch.object(
             ptm_vis_utils,
@@ -86,83 +71,74 @@ def mock_settings_file(new_settings_file_path: Path, tmp_dir: Path):
         yield
 
 
-def get_region_range_for_exon_coords(
-    exon_coords: list[tuple], horizontal_orientation: bool
-) -> list[tuple[float, float]]:
-    # A bit of complicated logic to define the region range for the exon. The side of the exon that is longer, includes
-    # some buffer which is not actually part of the exon. Thus, we have to check which side is shorter and only include
-    # this one in the valid region ranges.
-
-    if not horizontal_orientation:
-        exon_coords = [(e[1], e[0]) for e in exon_coords]
-
-    new_regions = []
-    for x, y in exon_coords:
-        # figure out if the vertical line of the polygon is on the left or right side of the exon
-        y_diff_indices = []
-        for i in range(len(y) - 1):
-            if y[i] != y[i + 1]:
-                y_diff_indices.append(i)
-
-        if x[y_diff_indices[0]] != x[y_diff_indices[0] + 1]:
-            # vertical line at the beginning
-            new_regions.append(tuple(sorted(set(x))[:2]))
-        elif x[y_diff_indices[1]] != x[y_diff_indices[1] + 1]:
-            # vertical line at the end
-            new_regions.append(tuple(sorted(set(x))[1:]))
-        else:
-            assert False
-    return new_regions
+@contextmanager
+def changed_ptm_settings(tmp_dir: Path, change):
+    """Use the default PTM settings, modified in place by `change`."""
+    settings = YamlOperator().read(
+        SETTINGS_PATH / f"{DEFAULT_PTM_SETTINGS_FILE_STEM}.yaml"
+    )
+    change(settings)
+    settings_file = tmp_dir / "ptm_settings_changed.yaml"
+    YamlOperator().write(settings_file, settings)
+    with mock_settings_file(settings_file, tmp_dir / "settings"):
+        yield
 
 
-def validate_ptm_labels_in_bounds(plot):
-    # Does an alignment check of the PTMs to assert that they are not overflowing the sequence or are plotted in
-    # the exon gaps.
-    # Should only be used for the overview plot, because in other plots we have way more shapes that make it
-    # impossible to track what is shapes corresponds to regions and where the PTMs are located.
-    all_shapes = plot.layout.shapes
-    y_coords = {
-        tuple(sorted((shape.y0, shape.y1)))
-        for shape in all_shapes
-        if shape.type == "rect"
-    }
-    x_coords = {
-        tuple(sorted((shape.x0, shape.x1)))
-        for shape in all_shapes
-        if shape.type == "rect"
-    }
-    exon_coords = [
-        (el.x, el.y)
-        for el in plot.data
-        if el.text is None and len(el.x) == 5 and len(el.y) == 5
+_POINT = re.compile(r"(-?[\d.]+),(-?[\d.]+)")
+
+
+def _path_points(path: str) -> list[tuple[float, float]]:
+    return [(float(x), float(y)) for x, y in _POINT.findall(path)]
+
+
+def validate_layout(plot):
+    """Everything is inside the figure and every leader line starts on a drawn region of the sequence, i.e. not
+    beyond its ends or in the gap between the variants of an alternative exon."""
+    assert plot.layout.meta["fixed_layout"]
+    width, height = plot.layout.width, plot.layout.height
+    for annotation in plot.layout.annotations:
+        assert 0 <= annotation.x <= width and 0 <= annotation.y <= height, annotation
+
+    regions = [
+        _path_points(shape.path)
+        for shape in plot.layout.shapes
+        if shape.name == "region"
     ]
-    if len(y_coords) == 1:
-        horizontal_orientation = True
-        valid_region_ranges = x_coords
-        valid_region_ranges.update(
-            get_region_range_for_exon_coords(exon_coords, horizontal_orientation)
-        )
-    elif len(x_coords) == 1:
-        horizontal_orientation = False
-        valid_region_ranges = y_coords
-        valid_region_ranges.update(
-            get_region_range_for_exon_coords(exon_coords, horizontal_orientation)
-        )
-    else:
-        raise AssertionError(
-            "Rects of the sequence have to be aligned in one of the dimensions"
-        )
-
-    label_lines = [
-        el for el in plot.data if el.text is None and len(el.x) == 2 and len(el.y) == 2
+    assert regions, "The sequence is not drawn"
+    # The sequence runs along the axis in which its regions differ
+    horizontal = len({point[1] for points in regions for point in points}) == 2
+    along = 0 if horizontal else 1
+    region_ranges = [
+        (min(p[along] for p in points), max(p[along] for p in points))
+        for points in regions
     ]
-    for line in label_lines:
-        if horizontal_orientation:
-            assert len(set(line.x)) == 1
-            assert any(r[0] <= line.x[0] <= r[1] for r in valid_region_ranges)
-        else:
-            assert len(set(line.y)) == 1
-            assert any(r[0] <= line.y[0] <= r[1] for r in valid_region_ranges)
+    for shape in plot.layout.shapes:
+        if shape.name == "leader-line":
+            start = _path_points(shape.path)[0][along]
+            assert any(low <= start <= high for low, high in region_ranges), shape.path
+
+
+def texts(plot, *names: str) -> set[str]:
+    """The texts of the annotations with the given names, e.g. "ptm-label" or "group-label"."""
+    return {
+        annotation.text
+        for annotation in plot.layout.annotations
+        if annotation.name in names and annotation.text
+    }
+
+
+def legend_entries(plot) -> set[str]:
+    """The modification types listed in the legend, which is a single text with one colored line per type."""
+    return {
+        entry
+        for legend in texts(plot, "legend")
+        for entry in re.findall(r"<span[^>]*>([^<]+)</span>", legend)
+    }
+
+
+def _assert_contains(shown: set[str], required, what: str):
+    missing = set(required) - shown
+    assert not missing, f"{what} missing from the plot: {missing}"
 
 
 def validate_plot_outputs(
@@ -171,35 +147,37 @@ def validate_plot_outputs(
     all_groups: set,
     required_groups: set,
     validation_config: Optional["PlotValidationConfig"],
+    regions_file_path: Path,
 ):
-    if plot_func == create_overview_ptm_visualization:
-        validate_ptm_labels_in_bounds(plot)
+    validate_layout(plot)
+    _assert_contains(
+        legend_entries(plot), validation_config.required_ptm_types, "PTM types"
+    )
+    _assert_contains(texts(plot, "ptm-label"), validation_config.required_ptms, "PTMs")
 
-    all_layout_strings = {anno.text for anno in plot.layout.annotations if anno.text}
-    all_data_strings = {
-        subplot.text
-        for subplot in plot.data
-        if hasattr(subplot, "mode") and subplot.mode == "text"
+    # Regions are labelled on the sequence, in the details plot also next to the heatmaps, with their name or, if
+    # that does not fit, their short name
+    region_labels = texts(plot, "region-label", "block-label")
+    _assert_contains(region_labels, validation_config.required_region_names, "Regions")
+    regions = read_regions_csv(regions_file_path)
+    names = {region.name for region in regions} | {
+        region.short_name for region in regions
     }
-    all_plot_strings = all_layout_strings.union(all_data_strings)
-
-    assert set(validation_config.required_ptm_types).issubset(all_plot_strings)
-    assert set(validation_config.required_ptms).issubset(all_plot_strings)
-    assert set(validation_config.required_region_names).issubset(all_plot_strings)
+    assert region_labels <= names, region_labels - names
 
     if plot_func in (create_details_ptm_visualization, create_bar_ptm_visualization):
-        required_groups = set(required_groups)
-        assert required_groups.issubset(all_plot_strings)
-        excluded_groups = all_groups - required_groups
-        assert all(g not in all_plot_strings for g in excluded_groups)
+        assert texts(plot, "group-label") == set(required_groups)
+        assert set(required_groups) <= all_groups
 
     if plot_func == create_details_ptm_visualization:
-        assert set(validation_config.required_cleavages).issubset(all_plot_strings)
-        assert set(validation_config.required_region_short_names).issubset(
-            all_plot_strings
+        _assert_contains(
+            texts(plot, "cleavage-label"),
+            validation_config.required_cleavages,
+            "Cleavages",
         )
 
-    assert all(s not in all_plot_strings for s in validation_config.excluded_strings)
+    all_texts = {annotation.text for annotation in plot.layout.annotations}
+    assert not set(validation_config.excluded_strings) & all_texts
 
 
 def run_plot_and_validate(plot_func, kwargs, validation_config, required_groups):
@@ -211,13 +189,15 @@ def run_plot_and_validate(plot_func, kwargs, validation_config, required_groups)
         plot,
         plot_func,
         all_groups=(
-            set(kwargs["metadata_df"]["Group"].unique())
+            set(kwargs["metadata_df"][kwargs["metadata_column"]].astype(str))
             if "metadata_df" in kwargs
             else set()
         ),
         required_groups=required_groups,
         validation_config=validation_config,
+        regions_file_path=kwargs["regions_file_path"],
     )
+    return result
 
 
 def read_fasta_sequences(fasta_file_path: Path) -> list[str]:

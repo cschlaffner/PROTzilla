@@ -8,7 +8,7 @@ $$
 f_{g,j}=\frac{1}{|S_g|}\sum_{s\in S_g}\mathbf{1}\{\text{site }j\text{ was detected in sample }s\},
 $$
 
-where $S_g$ is the set of samples in group $g$. The plot displays these group frequencies for PTMs and cleavage sites alongside the aligned protein sequence and the regions defined in the regions file. PTM types, residue sites, and plot colours are taken from the PTM visualisation settings.
+where $S_g$ is the set of samples in group $g$ in which the protein was measured, including samples without any detected site. A cleavage site is labelled with the residue before the cut; the termini of the protein itself are not cleavage sites. The plot displays these group frequencies for PTMs and cleavage sites alongside the aligned protein sequence and the regions defined in the regions file. PTM types, residue sites, and plot colours are taken from the PTM visualisation settings.
 
 ## Implementation in PROTzilla
 

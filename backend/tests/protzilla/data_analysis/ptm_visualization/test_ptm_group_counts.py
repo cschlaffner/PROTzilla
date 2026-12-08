@@ -1,7 +1,11 @@
 import re
 
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
+from protein_sequencing.plotting.common import PlotResult
+from protein_sequencing.preprocessing import ModificationSite, PreprocessingResult
+from protein_sequencing.protein import SequencePosition
 from tests.paths import TEST_FASTA_PATH, TEST_PEPTIDES_PATH, TEST_PTM_VISUALIZATION_PATH
 from tests.protzilla.data_analysis.ptm_visualization.ptm_vis_test_utils import (
     get_evidence_df,
@@ -18,6 +22,10 @@ from backend.protzilla.data_analysis.ptm_visualization.ptm_details_plot import (
 from backend.protzilla.data_analysis.ptm_visualization.ptm_overview_plot import (
     get_detected_modifications,
 )
+from backend.protzilla.data_analysis.ptm_visualization.ptm_vis_utils import (
+    IN_PLOT_COLUMN,
+    get_modification_table_with_group_counts,
+)
 
 GFAP_PATH = TEST_PTM_VISUALIZATION_PATH / "P14136"
 GFAP_EVIDENCE_FILE_PATH = TEST_PEPTIDES_PATH / "evidence_P14136.txt"
@@ -26,156 +34,85 @@ GFAP_REGIONS_FILE_PATH = GFAP_PATH / "regions.csv"
 GFAP_METADATA_FILE_PATH = GFAP_PATH / "metadata.csv"
 Q_VALUE_THRESHOLD = 0.01
 
-from backend.protzilla.data_analysis.ptm_visualization.ptm_vis_utils import (
-    IN_PLOT_COLUMN,
-    PTM_LABEL_COLUMN,
-    add_group_counts_to_modifications,
-    get_ptm_counts_per_group,
-)
-
-# Mirrors the layout written by protein_sequencing's preprocessor_helper.write_results:
-# a header row of modification ids, three metadata rows (type / label / isoform) and
-# then one row per sample holding a binary "was this PTM detected" flag.
-MOD_FILE_CONTENT = """ID,Group,Phospho(S)@8_general,Deamidated(R)@153_general,GG(K)@155_general
-,,Phospho,Deamidated,GG
-,,S8,R153,K155
-,,general,general,general
-ad1,AD,1,0,1
-ad2,AD,1,1,0
-ctr1,CTR,0,1,0
-"""
+PHOSPHO = ModificationSite("Phospho", "S", SequencePosition(8))
+CITRULLINATION = ModificationSite("Citrullination", "R", SequencePosition(153))
+UBIQUITINATION = ModificationSite("GG", "K", SequencePosition(155))
 
 
 @pytest.fixture
-def mod_file(tmp_path):
-    path = tmp_path / "result_max_quant_mods.csv"
-    path.write_text(MOD_FILE_CONTENT)
-    return path
+def result():
+    """Two AD samples and one CTR sample, with one "was this PTM detected" flag per sample and site."""
+    samples = ["ad1", "ad2", "ctr1"]
+    modifications = pd.DataFrame(
+        [[True, False, True], [True, True, False], [False, True, False]],
+        index=samples,
+        columns=[PHOSPHO, CITRULLINATION, UBIQUITINATION],
+    )
+    return PreprocessingResult(
+        sample_groups=pd.Series(["AD", "AD", "CTR"], index=samples),
+        modifications=modifications,
+        cleavages=pd.DataFrame(index=samples),
+    )
 
 
-class TestGetPTMCountsPerGroup:
+def plot_result(plotted_sites=(), shown_groups=("AD", "CTR")) -> PlotResult:
+    return PlotResult(go.Figure(), [], list(plotted_sites), list(shown_groups))
+
+
+def row(table: pd.DataFrame, location: int) -> pd.Series:
+    return table[table["Location"] == location].iloc[0]
+
+
+class TestModificationTableWithGroupCounts:
     @staticmethod
-    def test_counts_samples_in_which_ptm_was_detected(mod_file):
-        counts = get_ptm_counts_per_group(mod_file, ["AD", "CTR"])
+    def test_counts_samples_in_which_ptm_was_detected(result):
+        table = get_modification_table_with_group_counts(result, plot_result())
 
-        phospho = counts[counts[PTM_LABEL_COLUMN] == "S8"].iloc[0]
-        assert phospho["AD (n=2)"] == 2
-        assert phospho["CTR (n=1)"] == 0
-
-        gg = counts[counts[PTM_LABEL_COLUMN] == "K155"].iloc[0]
-        assert gg["AD (n=2)"] == 1
-        assert gg["CTR (n=1)"] == 0
-
-    @staticmethod
-    def test_column_name_carries_group_size_as_denominator(mod_file):
-        counts = get_ptm_counts_per_group(mod_file, ["AD", "CTR"])
-
-        assert "AD (n=2)" in counts.columns
-        assert "CTR (n=1)" in counts.columns
-
-    @staticmethod
-    def test_deamidated_arginine_is_reported_as_citrullination(mod_file):
-        # The plotters rename Deamidated on R to Citrullination, so the counts have to
-        # use the same name or they will not join onto the modification table.
-        counts = get_ptm_counts_per_group(mod_file, ["AD", "CTR"])
-
-        citrullination = counts[counts[PTM_LABEL_COLUMN] == "R153"].iloc[0]
-        assert citrullination["Modification"] == "Citrullination"
-        assert citrullination["AD (n=2)"] == 1
-        assert citrullination["CTR (n=1)"] == 1
+        assert row(table, 8)["AD (n=2)"] == 2
+        assert row(table, 8)["CTR (n=1)"] == 0
+        assert row(table, 153)["AD (n=2)"] == 1
+        assert row(table, 153)["CTR (n=1)"] == 1
+        assert row(table, 155)["AD (n=2)"] == 1
 
     @staticmethod
-    def test_only_requested_groups_get_a_column(mod_file):
-        counts = get_ptm_counts_per_group(mod_file, ["AD"])
-
-        assert "AD (n=2)" in counts.columns
-        assert not any(column.startswith("CTR") for column in counts.columns)
-
-
-class TestAddGroupCountsToModifications:
-    @pytest.fixture
-    def modification_df(self):
-        # as produced by get_modification_table(..., include_label=True)
-        return pd.DataFrame(
-            [
-                (8, "S", "Phospho", "general", "S8"),
-                (153, "R", "Citrullination", "general", "R153"),
-                (155, "K", "GG", "general", "K155"),
-            ],
-            columns=(
-                "Location",
-                "Amino Acid",
-                "Modification",
-                "Isoform",
-                PTM_LABEL_COLUMN,
-            ),
+    def test_only_shown_groups_get_a_column(result):
+        table = get_modification_table_with_group_counts(
+            result, plot_result(shown_groups=["CTR"])
         )
 
-    @staticmethod
-    def test_counts_are_joined_onto_matching_modification_rows(
-        modification_df, mod_file
-    ):
-        result = add_group_counts_to_modifications(
-            modification_df, mod_file, groups=["AD", "CTR"], plotted_sites=set()
-        )
-
-        gg = result[result["Location"] == 155].iloc[0]
-        assert gg["AD (n=2)"] == 1
-        assert gg["CTR (n=1)"] == 0
-
-    @staticmethod
-    def test_join_uses_the_label_and_not_the_location(modification_df, mod_file):
-        # The location of the phospho row is deliberately not the position of its label, to show
-        # that the counts are joined via the label the modification file itself carries.
-        modification_df.loc[0, "Location"] = 9
-
-        result = add_group_counts_to_modifications(
-            modification_df, mod_file, groups=["AD", "CTR"], plotted_sites=set()
-        )
-
-        phospho = result[result["Location"] == 9].iloc[0]
-        assert phospho["AD (n=2)"] == 2
-        assert phospho["CTR (n=1)"] == 0
-
-    @staticmethod
-    def test_in_plot_marks_only_the_sites_the_plot_draws(modification_df, mod_file):
-        result = add_group_counts_to_modifications(
-            modification_df,
-            mod_file,
-            groups=["AD", "CTR"],
-            plotted_sites={
-                ("Phospho", "S8", "general"),
-                ("Citrullination", "R153", "general"),
-            },
-        )
-
-        in_plot = dict(zip(result["Location"], result[IN_PLOT_COLUMN]))
-        assert in_plot[8]
-        assert in_plot[153]
-        assert not in_plot[155]
-
-    @staticmethod
-    def test_label_join_key_is_not_exposed_in_the_result(modification_df, mod_file):
-        result = add_group_counts_to_modifications(
-            modification_df, mod_file, groups=["AD"], plotted_sites=set()
-        )
-
-        assert PTM_LABEL_COLUMN not in result.columns
-        assert len(result) == len(modification_df)
-        assert list(result.columns) == [
+        assert list(table.columns) == [
             "Location",
             "Amino Acid",
             "Modification",
             "Isoform",
             IN_PLOT_COLUMN,
-            "AD (n=2)",
+            "CTR (n=1)",
+        ]
+
+    @staticmethod
+    def test_in_plot_marks_only_the_sites_the_plot_draws(result):
+        table = get_modification_table_with_group_counts(
+            result, plot_result(plotted_sites=[PHOSPHO, CITRULLINATION])
+        )
+
+        in_plot = dict(zip(table["Location"], table[IN_PLOT_COLUMN]))
+        assert in_plot == {8: True, 153: True, 155: False}
+
+    @staticmethod
+    def test_table_describes_the_sites(result):
+        table = get_modification_table_with_group_counts(result, plot_result())
+
+        assert row(table, 153)[["Amino Acid", "Modification", "Isoform"]].tolist() == [
+            "R",
+            "Citrullination",
+            "general",
         ]
 
 
 class TestGroupCountsInPlotOutput:
     """
     The group counts are added by the plot methods rather than the calculation method, because only
-    the plotters know which sites and groups end up in the figure.
+    the plots know which sites and groups end up in the figure.
     """
 
     @staticmethod
@@ -221,9 +158,10 @@ class TestGroupCountsInPlotOutput:
             )
             if match
         }
-        # The groups the plots draw for this dataset. AD and CTR are in the metadata but none of
-        # their samples contribute a modification, so they appear in neither plot nor table.
-        assert group_names == {"clean", "exon", "old"}
+        # The groups the plots draw for this dataset: all groups with a sample in which GFAP was
+        # measured, also "fail", whose samples have no modification. AD and CTR are in the
+        # metadata but have no such samples, so they appear in neither plot nor table.
+        assert group_names == {"clean", "exon", "old", "fail"}
 
     @staticmethod
     def test_every_detected_modification_is_still_listed(

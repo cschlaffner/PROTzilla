@@ -3,31 +3,31 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-
-from backend.protzilla.constants.paths import EXAMPLE_DATASET_METADATA_FILE
-from backend.protzilla.data_analysis.ptm_visualization.ptm_overview_plot import (
-    get_detected_modifications,
-    create_overview_ptm_visualization,
-)
-from protzilla.data_analysis.ptm_visualization.ptm_bar_plot import (
-    create_bar_ptm_visualization,
-)
-from protzilla.data_analysis.ptm_visualization.ptm_details_plot import (
-    create_details_ptm_visualization,
-)
 from tests.paths import (
-    TEST_PTM_VISUALIZATION_PATH,
     TEST_FASTA_PATH,
-    TEST_PEPTIDES_PATH,
     TEST_METADATA_PATH,
+    TEST_PEPTIDES_PATH,
+    TEST_PTM_VISUALIZATION_PATH,
 )
 from tests.protzilla.data_analysis.ptm_visualization.ptm_vis_test_utils import (
+    changed_ptm_settings,
     get_evidence_df,
     get_metadata_df,
     mock_settings_file,
     read_fasta_sequences,
     run_plot_and_validate,
-    alter_general_config,
+)
+
+from backend.protzilla.constants.paths import EXAMPLE_DATASET_METADATA_FILE
+from backend.protzilla.data_analysis.ptm_visualization.ptm_bar_plot import (
+    create_bar_ptm_visualization,
+)
+from backend.protzilla.data_analysis.ptm_visualization.ptm_details_plot import (
+    create_details_ptm_visualization,
+)
+from backend.protzilla.data_analysis.ptm_visualization.ptm_overview_plot import (
+    create_overview_ptm_visualization,
+    get_detected_modifications,
 )
 
 GFAP_PATH = TEST_PTM_VISUALIZATION_PATH / "P14136"
@@ -48,6 +48,10 @@ SATB1_FASTA_FILE_PATH = TEST_FASTA_PATH / "Q01826_SATB1.fasta"
 SATB1_REGIONS_FILE_PATH = SATB1_PATH / "Q01826_SATB1_regions.csv"
 
 Q_VALUE_THRESHOLD = 0.01
+
+# Every group with a sample in which GFAP was measured, also "fail", whose samples have no modification. AD and CTR are
+# in the metadata, but have no such samples.
+GFAP_GROUPS = {"clean", "old", "exon", "fail"}
 
 
 @pytest.fixture()
@@ -114,17 +118,12 @@ class PlotValidationConfig:
         "alpha",
         "epsilon",
     )
-    required_region_short_names: tuple[str, ...] = (
-        "N",
-        "1B",
-        "ε",
-    )
+    # Cleavages are numbered by the residue before the cut (P1)
     required_cleavages: tuple[str, ...] = (
-        "1",
-        "7-9",
+        "7-8",
         "14",
         "35",
-        "148",
+        "147",
         "156",
         "417",
     )
@@ -215,7 +214,6 @@ class TestPTMVisualization:
                 "R4",
                 "C-term",
             ),
-            required_region_short_names=(),
             required_cleavages=(),
         )
 
@@ -224,14 +222,15 @@ class TestPTMVisualization:
         required_ptms = list(tau_cassette_exon_config.required_ptms)
         required_ptms.pop(required_ptms.index("S68"))
         required_ptms.pop(required_ptms.index("S305"))
-        required_ptms.append("K305")
+        # Isoform 5 lacks exon 10, so its K274 is only found by aligning it correctly to isoform 8 (it used to end up
+        # under S305 and was labelled K305, a residue that does not exist)
+        required_ptms.append("K274")
 
         return PlotValidationConfig(
             required_ptm_types=tau_cassette_exon_config.required_ptm_types,
             required_ptms=tuple(required_ptms),
             required_region_names=tau_cassette_exon_config.required_region_names,
-            required_region_short_names=(),
-            required_cleavages=("103", "105", "306"),
+            required_cleavages=("102", "104", "305"),
         )
 
     @pytest.fixture
@@ -263,8 +262,7 @@ class TestPTMVisualization:
             required_ptm_types=tau_substitution_config.required_ptm_types,
             required_ptms=tuple(required_ptms),
             required_region_names=tuple(region_names),
-            required_region_short_names=(),
-            required_cleavages=("103", "105"),
+            required_cleavages=("102", "104"),
         )
 
     @pytest.fixture
@@ -276,8 +274,7 @@ class TestPTMVisualization:
             required_ptm_types=tau_cassette_exon_config.required_ptm_types,
             required_ptms=tuple(required_ptms),
             required_region_names=tau_cassette_exon_config.required_region_names,
-            required_region_short_names=(),
-            required_cleavages=("103", "105", "306"),
+            required_cleavages=("102", "104", "305"),
         )
 
     @pytest.fixture
@@ -286,25 +283,26 @@ class TestPTMVisualization:
             required_ptm_types=("Phosphorylation",),
             required_ptms=("S38", "S60", "S665", "S669"),
             required_region_names=("Pre-Exon", "Exon", "End"),
-            required_region_short_names=("P", "E"),
-            required_cleavages=("1",),
+            # The only N-terminal peptides start at the protein's own terminus, which is not a cleavage
+            required_cleavages=(),
         )
 
     @staticmethod
     def test_plotting_functions(plot_func, kwargs, gfap_config):
-        run_plot_and_validate(plot_func, kwargs, gfap_config, {"clean", "old", "exon"})
+        run_plot_and_validate(plot_func, kwargs, gfap_config, GFAP_GROUPS)
 
     @staticmethod
     def test_plotting_functions_vertical_orientation(
-        plot_func, kwargs, monkeypatch, gfap_config
+        plot_func, kwargs, tmp_path, gfap_config
     ):
-        # Mocking the settings load function seemed easier than creating a whole new settings file just for this
-        new_param_dict = {
-            "FIGURE_ORIENTATION": 1,
-        }
-        alter_general_config(monkeypatch, new_param_dict)
+        def vertical(settings):
+            settings["other_settings"]["vertical_orientation"] = True
 
-        run_plot_and_validate(plot_func, kwargs, gfap_config, {"clean", "old", "exon"})
+        with changed_ptm_settings(tmp_path, vertical):
+            result = run_plot_and_validate(plot_func, kwargs, gfap_config, GFAP_GROUPS)
+        figure = result["plots"][0]
+        # The sequence runs along the width setting, so a vertical figure is higher than wide
+        assert figure.layout.height > figure.layout.width
 
     @staticmethod
     def test_fasta_non_matching_isoform_ids(plot_func, kwargs):
@@ -378,17 +376,17 @@ class TestPTMVisualization:
     def test_malformed_regions_file(plot_func, kwargs):
         kwargs["regions_file_path"] = GFAP_PATH / "regions_missing_columns.csv"
         with pytest.raises(
-            AssertionError,
+            ValueError,
             match=r"Regions file must contain at least the columns 'name', 'region_end', "
-            r"'group' and 'short_name but got .*",
+            r"'group' and 'short_name' but got .*",
         ):
             plot_func(**kwargs)
 
         kwargs["regions_file_path"] = GFAP_PATH / "regions_renamed.csv"
         with pytest.raises(
-            AssertionError,
+            ValueError,
             match=r"Regions file must contain at least the columns 'name', 'region_end', "
-            r"'group' and 'short_name but got .*",
+            r"'group' and 'short_name' but got .*",
         ):
             plot_func(**kwargs)
 
@@ -454,7 +452,7 @@ class TestPTMVisualization:
 
         with pytest.raises(
             ValueError,
-            match=f"The following samples from the evidence file are missing in the metadata file: .*",
+            match="The following samples from the evidence file are missing in the metadata file: .*",
         ):
             plot_func(**bar_detail_kwargs)
 
@@ -523,7 +521,7 @@ class TestPTMVisualization:
         )
 
         settings_reduced_ptms_file = Path(
-            TEST_PTM_VISUALIZATION_PATH / f"ptm_settings_fewer_ptms.yaml"
+            TEST_PTM_VISUALIZATION_PATH / "ptm_settings_fewer_ptms.yaml"
         )
         with mock_settings_file(settings_reduced_ptms_file, tmp_ptm_settings_dir):
             result = create_overview_ptm_visualization(
@@ -714,15 +712,12 @@ class TestPTMVisualization:
         additional_excluded_strings = ("M0",)
         gfap_config.required_ptms += additional_required_ptms
         gfap_config.excluded_strings += additional_excluded_strings
-        gfap_config.required_region_short_names += ("α",)
 
         with mock_settings_file(
             TEST_PTM_VISUALIZATION_PATH / "ptm_settings_mods_at_first_location.yaml",
             tmp_ptm_settings_dir,
         ):
-            run_plot_and_validate(
-                plot_func, kwargs, gfap_config, {"clean", "old", "exon"}
-            )
+            run_plot_and_validate(plot_func, kwargs, gfap_config, GFAP_GROUPS)
 
     @staticmethod
     def test_single_amino_acid_substitution_start_of_exon(
