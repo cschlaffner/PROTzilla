@@ -13,6 +13,7 @@ import plotly.graph_objects as go
 from protein_sequencing.plotting.canvas import PlotTooSmallError
 from protein_sequencing.plotting.common import PlotResult
 from protein_sequencing.plotting.style import (
+    GroupLegend,
     GroupStyle,
     ModificationStyle,
     Orientation,
@@ -119,18 +120,114 @@ def get_plot_style(ptm_settings: dict) -> PlotStyle:
     )
 
 
-def get_group_styles(groups: list[str], ptm_settings: dict) -> tuple[GroupStyle, ...]:
-    """The rows of the details plot: the colors of the settings, and PROTzilla's color sequence for the groups the
-    settings have no color for."""
+# Background of the label of a group that has no color in the details plot
+UNCOLORED_GROUP_COLOR = "#FFFFFF"
+
+
+def get_group_styles(
+    groups: list[str], ptm_settings: dict, group_colors: dict[str, str] | None = None
+) -> tuple[GroupStyle, ...]:
+    """The rows of the details plot. Without `group_colors` (see get_group_coloring), the groups get the colors of
+    the settings, and PROTzilla's color sequence if the settings have no color for them.
+    """
+    if group_colors is None:
+        group_colors = _colors_for(groups, ptm_settings)
+    return tuple(
+        GroupStyle(group, (group,), group_colors.get(group, UNCOLORED_GROUP_COLOR))
+        for group in groups
+    )
+
+
+def _colors_for(names: list[str], ptm_settings: dict) -> dict[str, str]:
+    """A color for every name: the one in the group label colors of the settings, or the next one of PROTzilla's
+    color sequence."""
     configured = ptm_settings["color_settings"].get("group_label_colors") or {}
     fallback_colors = itertools.cycle(PLOT_COLOR_SEQUENCE)
-    return tuple(
-        GroupStyle(
-            group,
-            (group,),
-            configured[group] if group in configured else next(fallback_colors),
+    return {
+        name: configured[name] if name in configured else next(fallback_colors)
+        for name in names
+    }
+
+
+# The value of an optional dropdown that is left empty
+NO_SELECTION_VALUES = (None, "", "---------")
+
+
+@dataclass(frozen=True)
+class GroupColoring:
+    """The groups in the order they are shown, the color of each group and the legend explaining the colors.
+
+    Without a coloring column, the groups have no color and there is no legend.
+    """
+
+    groups: list[str]
+    colors: dict[str, str] | None = None
+    legend: GroupLegend | None = None
+    warnings: tuple[str, ...] = ()
+
+
+def get_group_coloring(
+    metadata_df: pd.DataFrame,
+    metadata_column: str,
+    color_column: str | None,
+    result: PreprocessingResult,
+    ptm_settings: dict,
+) -> GroupColoring:
+    """Color the groups (the values of `metadata_column`) by the category the metadata assigns them in
+    `color_column`, e.g. cell lines by their subtype.
+
+    Groups of the same category are shown next to each other, categories in the order they first appear in the
+    metadata. A category gets its color from the group label colors of the settings, or else from PROTzilla's color
+    sequence, in the order the categories appear in the whole metadata. A group whose samples have different categories takes the most frequent one.
+    """
+    groups = groups_in_metadata_order(metadata_df, metadata_column, result)
+    if color_column in NO_SELECTION_VALUES:
+        return GroupColoring(groups)
+    if color_column not in metadata_df.columns:
+        raise ValueError(
+            f"The column '{color_column}' to color the groups by is not in the metadata."
         )
+
+    rows = metadata_df[[metadata_column, color_column]].dropna()
+    rows = rows.astype(str)
+    categories: dict[str, str] = {}
+    warnings = []
+    for group in groups:
+        values = rows.loc[rows[metadata_column] == group, color_column]
+        if values.empty:
+            continue
+        counts = values.value_counts(sort=True)
+        categories[group] = counts.index[0]
+        if len(counts) > 1:
+            warnings.append(
+                f"The samples of '{group}' have different values in '{color_column}' "
+                f"({', '.join(counts.index)}), so it is colored as '{categories[group]}'."
+            )
+    uncategorized = [group for group in groups if group not in categories]
+    if uncategorized:
+        warnings.append(
+            f"The following groups have no value in '{color_column}' and are shown last, without a color: "
+            f"{', '.join(uncategorized)}"
+        )
+
+    category_order = list(dict.fromkeys(categories[group] for group in categories))
+    # Colors are assigned over all categories of the metadata, so that a category has the same color in every plot
+    # of the run, whichever groups a plot shows
+    category_colors = _colors_for(list(dict.fromkeys(rows[color_column])), ptm_settings)
+    ordered = [
+        group
+        for category in category_order
         for group in groups
+        if categories.get(group) == category
+    ] + uncategorized
+    return GroupColoring(
+        groups=ordered,
+        colors={group: category_colors[categories[group]] for group in categories},
+        legend=GroupLegend(
+            color_column,
+            tuple((category, category_colors[category]) for category in category_order),
+        ),
+        warnings=tuple(warnings),
     )
 
 

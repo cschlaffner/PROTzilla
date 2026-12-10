@@ -10,6 +10,8 @@ $$
 
 where $S_g$ is the set of samples in group $g$ in which the protein was measured, including samples without any detected site. A cleavage site is labelled with the residue before the cut; the termini of the protein itself are not cleavage sites. The plot displays these group frequencies for PTMs and cleavage sites alongside the aligned protein sequence and the regions defined in the regions file. PTM types, residue sites, and plot colours are taken from the PTM visualisation settings.
 
+Optionally, the groups can be colored by another metadata column (e.g. cell lines by subtype): the group labels then take the color of the group's value in that column, groups with the same value are shown next to each other, and a legend next to the color scales explains the colors. Without such a column, the group labels are colored by `group_label_colors` in the PTM visualisation settings.
+
 ## Implementation in PROTzilla
 
 ```python
