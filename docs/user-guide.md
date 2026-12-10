@@ -68,6 +68,7 @@ This then maps to:
 - Similarly, the color scales for PTMs in the Details plot are controlled by `ptm_scale_color_high`, `ptm_scale_color_low`, and `ptm_scale_color_mid`.
 - Different sequence regions (belonging to different isoforms) can be colored by assigning `A` and `B` in `sequence_region_colors` appropriate hex colors. In this case, `A` and `B` have to match the group defined in the metadata file for the regions.
 - If you want to use your own colors for groups in the details plot, use `group_label_colors` and add a key-value pair for each group name.
+  If a bar or details plot colors its groups by a metadata column (e.g. `Subtype`), the keys are the values of that column instead (e.g. `TNBC`, `HER2`).
 
 **Other Settings**
 

@@ -32,18 +32,19 @@ def get_choices_for_metadata(
     instance_identifier: StepID,
     output_key: DataKey,
     include_sample: bool = True,
+    required: bool = True,
 ) -> list[Option]:
     metadata_df = run.steps.get_step_output(
         output_key=output_key, instance_identifier=instance_identifier
     )
     if metadata_df is None:
-        return to_choices([])
+        return to_choices([], required)
     columns = (
         metadata_df.columns.unique().to_list()
         if include_sample
         else [column for column in metadata_df.columns.unique() if column != "Sample"]
     )
-    return to_choices(columns)
+    return to_choices(columns, required)
 
 
 def get_choices_for_groups(

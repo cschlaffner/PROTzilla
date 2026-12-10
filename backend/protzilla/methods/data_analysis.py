@@ -238,6 +238,7 @@ class DataAnalysisStep(Step, ABC):
         run: Run,
         column_field_name: str = "grouping",
         include_sample: bool = False,
+        required: bool = True,
     ) -> None:
         column_field: DropdownField = self.form[column_field_name]
 
@@ -247,7 +248,7 @@ class DataAnalysisStep(Step, ABC):
 
         if metadata_source is not None:
             grouping_choices = form_helper.get_choices_for_metadata(
-                run, metadata_source, source_handle, include_sample
+                run, metadata_source, source_handle, include_sample, required
             )
 
             column_field.set_options(grouping_choices)
@@ -2393,6 +2394,10 @@ class _PTMVisualizationWithGroups(_PTMVisualizationStep):
                 name="metadata_column",
                 label="Choose the column of the metadata dataframe that should be used",
             ),
+            DropdownField(
+                name="color_column",
+                label="Color the groups by this metadata column (optional, e.g. cell lines by subtype)",
+            ),
         ]
 
     calc_method = staticmethod(get_detected_modifications)
@@ -2402,6 +2407,7 @@ class _PTMVisualizationWithGroups(_PTMVisualizationStep):
         self.set_grouping_options(
             run, column_field_name="metadata_column", include_sample=True
         )
+        self.set_grouping_options(run, column_field_name="color_column", required=False)
 
 
 class PTMBarVisualization(_PTMVisualizationWithGroups):
